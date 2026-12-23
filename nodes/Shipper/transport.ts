@@ -6,6 +6,7 @@ import {
 	type IHttpRequestMethods,
 	type IWebhookFunctions,
 	type JsonObject,
+	sleep,
 } from 'n8n-workflow';
 import { BASE_URL, CREDENTIAL_NAME, errorBody, errorMessage, errorStatus } from './GenericFunctions';
 
@@ -49,6 +50,23 @@ export async function shipperRequest(
 	}
 }
 
+const RATE_LIMIT_RETRIES = 3;
+// Shipper's limits are per minute: past a 429, the next minute starts within this wait.
+const RATE_LIMIT_WAIT_MS = 61_000;
+
+/** One page; on a 429 it waits and asks again, so a long read keeps the pages it has. */
+async function shipperPage(this: IExecuteFunctions, path: string, qs: IDataObject): Promise<unknown> {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await shipperRequest.call(this, 'GET', path, undefined, qs);
+		} catch (error) {
+			// shipperRequest throws NodeApiError, which this hands back unchanged.
+			if (errorStatus(error) !== 429 || attempt >= RATE_LIMIT_RETRIES) throw new NodeApiError(this.getNode(), error as JsonObject);
+			await sleep(RATE_LIMIT_WAIT_MS);
+		}
+	}
+}
+
 /**
  * Reads pages of a list endpoint until it has `limit` entries (or all of them).
  * `entries` picks the array out of a page; `lastPage` says when to stop.
@@ -68,8 +86,7 @@ export async function shipperRequestPages(
 	const results: IDataObject[] = [];
 	const perPage = options.returnAll ? options.perPage : Math.min(options.perPage, Math.max(1, options.limit));
 	for (let page = 1; ; page++) {
-		const response = ((await shipperRequest.call(this, 'GET', path, undefined, { ...qs, page, per_page: perPage })) ??
-			{}) as IDataObject;
+		const response = ((await shipperPage.call(this, path, { ...qs, page, per_page: perPage })) ?? {}) as IDataObject;
 		const entries = options.entries(response);
 		results.push(...entries);
 		if (!options.returnAll && results.length >= options.limit) return results.slice(0, options.limit);

@@ -62,7 +62,7 @@ Returns an order with its shipments and tracking.
 
 Lists orders. Filters: **Start Date**, **End Date**, **Search** (order ID, customer name or phone) and **Shipment Status** (for example `delivered`). Turn on **Return All** to read every page, or set a **Limit**.
 
-Dates accept `2026-12-01`, `2026-12-01 08:00:00` or a full ISO date such as `2026-12-01T08:00:00+01:00`. Without an offset, Shipper reads them as UTC.
+Dates accept `2026-12-01`, `2026-12-01 08:00:00` or a full ISO date such as `2026-12-01T08:00:00+01:00`. Without an offset, Shipper reads them as UTC. An end date at midnight, which is what n8n's date picker gives, includes that whole day.
 
 ### Order → Cancel
 
@@ -86,7 +86,7 @@ The figures of your Shipper dashboard, with optional **Start Date**, **End Date*
 | Get Delivery Stats | Shipment counts by status, failure reasons and delivery speed |
 | Get Confirmation Stats | Lead and delivery figures for orders confirmed by Shipper's confirmation service |
 | Get In-House Confirmation Stats | The same figures for orders you confirmed yourself |
-| Get Product Performance | One item per product, with shipment, delivery and confirmation figures; **Sort By** picks the order |
+| Get Product Performance | One item per product, with shipment, delivery and confirmation figures; **Sort By** picks the figure to sort by |
 
 ## Trigger
 
@@ -98,7 +98,7 @@ The figures of your Shipper dashboard, with optional **Start Date**, **End Date*
 The trigger registers its webhook with Shipper by itself when the workflow is activated, and removes it when the workflow is deactivated. You don't need to do anything in the Shipper dashboard.
 
 - **HTTPS is required.** Shipper only sends to HTTPS addresses. If n8n runs on your own machine, set `WEBHOOK_URL` to a public HTTPS address, or use a tunnel while testing. Activation fails with a clear message otherwise.
-- **At most 5 webhooks per API key.** Each active Shipper Trigger uses one, test URLs included. Use a separate API key if you need more.
+- **At most 5 webhooks per API key.** Each active Shipper Trigger uses one, and so does listening for a test event. Use a separate API key if you need more. Before registering, the trigger removes older Shipper webhooks of its own URL (for example left behind after a workflow import), so they don't use up the slots.
 - **Signed deliveries.** The trigger creates a random secret for its webhook and checks the `X-Shipper-Signature` header (HMAC-SHA256 of the body) of every call. A call without a valid signature gets 401 and does not start the workflow.
 - **Disabled webhooks are replaced.** Shipper disables a webhook after 3 failed deliveries in a row. When n8n checks the webhook (for example after a restart or on reactivation), the trigger replaces a disabled one.
 
@@ -112,7 +112,10 @@ The workflow gets one item per delivery: `event`, `timestamp`, `order_id`, `stat
 
 ## Rate limits
 
-Shipper allows 60 requests a minute per API key, with lower limits for writes (30 a minute), cancellations (20 a minute) and reports (12 a minute). Above that Shipper answers 429 and the node shows the error. For large batches, use n8n's **Retry On Fail** with a wait, or the **Loop Over Items** node with a **Wait**. **Return All** reads one page (100 orders or products, 50 report rows) per request.
+Shipper allows 60 requests a minute per API key, with lower limits for writes (30 a minute), cancellations (20 a minute) and reports (12 a minute, shared by all five reports). Above that Shipper answers 429.
+
+- **Return All** and large limits read one page (100 orders or products, 50 product-performance rows) per request. When Shipper answers 429 in the middle, the node waits a minute and asks for the same page again, up to 3 times, so it keeps what it already read. A long read can therefore take several minutes: about 6,000 orders, or 600 product-performance rows, fit in one minute.
+- Other operations run once per input item and show the 429 error. For large batches, use the **Loop Over Items** node with a **Wait**, or **Retry On Fail** with a wait between tries.
 
 ## Limitations
 

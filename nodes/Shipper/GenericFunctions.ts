@@ -90,9 +90,15 @@ export function buildOrderBody(input: OrderInput): IDataObject {
 		if (!Number.isFinite(shipping) || shipping < 0) fail('shipping total must be 0 or more');
 		body.shipping_total = shipping;
 	}
-	if (typeof options.isCod === 'boolean') body.is_cod = options.isCod;
-	if (typeof options.autoFulfill === 'boolean') body.auto_fulfill = options.autoFulfill;
-	if (typeof options.withConfirmation === 'boolean') body.with_confirmation = options.withConfirmation;
+	const flags: Array<[string, unknown, string]> = [
+		['is_cod', options.isCod, 'cash on delivery'],
+		['auto_fulfill', options.autoFulfill, 'auto fulfill'],
+		['with_confirmation', options.withConfirmation, 'phone confirmation'],
+	];
+	for (const [key, value, label] of flags) {
+		const flag = flagValue(value, label);
+		if (flag !== undefined) body[key] = flag;
+	}
 	setIf(body, 'store_name', options.storeName);
 	setIf(body, 'external_order_id', options.externalOrderId);
 	if (hasValue(options.externalOrderUrl)) {
@@ -101,6 +107,16 @@ export function buildOrderBody(input: OrderInput): IDataObject {
 		body.external_order_url = url;
 	}
 	return body;
+}
+
+/** A yes/no option; expressions often give "true" or "false" as text. */
+function flagValue(value: unknown, label: string): boolean | undefined {
+	if (typeof value === 'boolean') return value;
+	const word = text(value).toLowerCase();
+	if (word === '') return undefined;
+	if (word === 'true') return true;
+	if (word === 'false') return false;
+	return fail(`${label} must be true or false`);
 }
 
 export function orderPath(id: unknown): string {
@@ -120,19 +136,23 @@ export function productPath(uuid: unknown): string {
  * replaced by "T" (also accepted by Shipper), because query strings may encode
  * a space as "+", which Shipper rejects.
  */
-export function dateParam(value: unknown): string | undefined {
+export function dateParam(value: unknown, isEnd = false): string | undefined {
 	const trimmed = text(value);
 	if (trimmed === '') return undefined;
 	if (!/^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(trimmed)) {
 		fail(`"${trimmed}" is not a date like 2026-05-14 or 2026-05-14 09:30`);
 	}
+	// n8n's date picker gives midnight; as an end date that would leave out the
+	// chosen day, so send the date alone, which Shipper reads as the whole day.
+	const midnight = /^(\d{4}-\d{2}-\d{2})[ T]00:00(:00(\.0+)?)?$/.exec(trimmed);
+	if (isEnd && midnight) return midnight[1];
 	return trimmed.replace(' ', 'T');
 }
 
 export function reportQuery(filters: ReportFilters): IDataObject {
 	const query: IDataObject = {};
 	const start = dateParam(filters.startDate);
-	const end = dateParam(filters.endDate);
+	const end = dateParam(filters.endDate, true);
 	if (start) query.start_date = start;
 	if (end) query.end_date = end;
 	if (hasValue(filters.retailerProductId)) query.retailer_product_id = Number(filters.retailerProductId);

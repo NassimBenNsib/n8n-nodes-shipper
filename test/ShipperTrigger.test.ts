@@ -15,6 +15,30 @@ const httpError = (status: number, data: unknown) => async () => {
 };
 
 let staticData: IDataObject;
+const TEST_URL = 'https://n8n.example/webhook-test/abc/webhook';
+const entry = (id: number, events = EVENTS) => ({ id, secret: SECRET, events });
+
+type Hook = { id: number; url: string; events: string[]; status: string };
+
+/** A fake Shipper webhook API. `fail` makes one method throw. */
+function shipper(hooks: Hook[], fail: { method?: string; error?: () => Promise<never> } = {}) {
+	let next = 100;
+	return async (_name: unknown, options: unknown) => {
+		const { method, url, body } = options as { method: string; url: string; body?: { url: string; events: string[] } };
+		if (fail.method === method && fail.error) return await fail.error();
+		if (method === 'GET') return hooks.map((hook) => ({ ...hook }));
+		if (method === 'POST') {
+			const hook = { id: next++, url: body!.url, events: body!.events, status: 'active' };
+			hooks.push(hook);
+			return { ...hook };
+		}
+		const id = Number(url.split('/').pop());
+		const index = hooks.findIndex((hook) => hook.id === id);
+		if (index < 0) return await httpError(404, { message: 'Not found' })();
+		hooks.splice(index, 1);
+		return { success: true };
+	};
+}
 
 function hook(request: (...args: unknown[]) => Promise<unknown>, { url = URL, events = EVENTS } = {}) {
 	const http = vi.fn(request);
@@ -34,13 +58,38 @@ describe('ShipperTrigger webhook setup', () => {
 		staticData = {};
 	});
 
-	it('registers the webhook with a random secret and remembers it', async () => {
-		const { ctx, http, methods } = hook(async () => ({ id: 7, status: 'active' }));
+	it('registers the webhook with a random secret and remembers it for its URL', async () => {
+		const hooks: Hook[] = [];
+		const { ctx, http, methods } = hook(shipper(hooks));
 		await expect(methods.create.call(ctx)).resolves.toBe(true);
-		const [, options] = http.mock.calls[0] as [string, { body: { secret: string } }];
-		expect(options).toMatchObject({ method: 'POST', url: `${B}/webhooks`, body: { url: URL, events: EVENTS } });
+		const post = http.mock.calls.find(([, o]) => (o as { method: string }).method === 'POST')!;
+		const options = post[1] as { url: string; body: { url: string; events: string[]; secret: string } };
+		expect(options).toMatchObject({ url: `${B}/webhooks`, body: { url: URL, events: EVENTS } });
 		expect(options.body.secret).toMatch(/^[0-9a-f]{64}$/);
-		expect(staticData).toEqual({ webhookId: 7, webhookSecret: options.body.secret, webhookEvents: EVENTS });
+		expect(staticData).toEqual({ webhooks: { [URL]: { id: 100, secret: options.body.secret, events: EVENTS } } });
+	});
+
+	it('removes leftover Shipper webhooks of the same URL before registering, and keeps the others', async () => {
+		const hooks: Hook[] = [
+			{ id: 1, url: URL, events: EVENTS, status: 'active' },
+			{ id: 2, url: URL, events: EVENTS, status: 'disabled' },
+			{ id: 3, url: 'https://other.example/hook', events: EVENTS, status: 'active' },
+		];
+		const { ctx, methods } = hook(shipper(hooks));
+		await expect(methods.create.call(ctx)).resolves.toBe(true);
+		expect(hooks.map((h) => h.id)).toEqual([3, 100]);
+	});
+
+	it('still registers when a leftover cannot be removed', async () => {
+		const hooks: Hook[] = [{ id: 1, url: URL, events: EVENTS, status: 'active' }];
+		const { ctx, methods } = hook(shipper(hooks, { method: 'DELETE', error: httpError(429, { message: 'Too Many Attempts.' }) }));
+		await expect(methods.create.call(ctx)).resolves.toBe(true);
+		expect(ctx.logger.warn).toHaveBeenCalled();
+	});
+
+	it('fails clearly when Shipper does not return a webhook ID', async () => {
+		const { ctx, methods } = hook(async (_n, o) => ((o as { method: string }).method === 'GET' ? [] : { ok: true }));
+		await expect(methods.create.call(ctx)).rejects.toThrow(/webhook ID/);
 	});
 
 	it('refuses a non-HTTPS n8n URL, as Shipper requires HTTPS', async () => {
@@ -50,34 +99,42 @@ describe('ShipperTrigger webhook setup', () => {
 	});
 
 	it('finds an active webhook with the same URL and events', async () => {
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
-		const { ctx, methods } = hook(async () => [{ id: 7, url: URL, events: EVENTS, status: 'active' }]);
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const { ctx, methods } = hook(shipper([{ id: 7, url: URL, events: EVENTS, status: 'active' }]));
 		await expect(methods.checkExists.call(ctx)).resolves.toBe(true);
 	});
 
 	it('replaces a webhook Shipper disabled or that has other events', async () => {
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
-		const disabled = hook(async (_n, options) =>
-			(options as { method: string }).method === 'GET' ? [{ id: 7, url: URL, events: EVENTS, status: 'disabled' }] : { success: true },
-		);
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const hooks: Hook[] = [{ id: 7, url: URL, events: EVENTS, status: 'disabled' }];
+		const disabled = hook(shipper(hooks));
 		await expect(disabled.methods.checkExists.call(disabled.ctx)).resolves.toBe(false);
-		expect(disabled.http.mock.calls[1][1]).toMatchObject({ method: 'DELETE', url: `${B}/webhooks/7` });
-		expect(staticData).toEqual({});
+		expect(hooks).toEqual([]);
+		expect(staticData).toEqual({ webhooks: {} });
 
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
-		const other = hook(async () => [{ id: 7, url: URL, events: EVENTS, status: 'active' }], { events: ['order.status_changed'] });
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const other = hook(shipper([{ id: 7, url: URL, events: EVENTS, status: 'active' }]), { events: ['order.status_changed'] });
 		await expect(other.methods.checkExists.call(other.ctx)).resolves.toBe(false);
 	});
 
 	it('starts over even when the old webhook cannot be removed', async () => {
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
-		const { ctx, methods } = hook(async (_n, options) => {
-			if ((options as { method: string }).method === 'GET') return [{ id: 7, url: URL, events: EVENTS, status: 'disabled' }];
-			throw new Error('rate limited');
-		});
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const hooks: Hook[] = [{ id: 7, url: URL, events: EVENTS, status: 'disabled' }];
+		const { ctx, methods } = hook(shipper(hooks, { method: 'DELETE', error: httpError(429, { message: 'Too Many Attempts.' }) }));
 		await expect(methods.checkExists.call(ctx)).resolves.toBe(false);
-		expect(staticData).toEqual({});
+		expect(staticData).toEqual({ webhooks: {} });
 		expect(ctx.logger.warn).toHaveBeenCalled();
+	});
+
+	it('leaves the production webhook alone while a test webhook is checked, created and removed', async () => {
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const hooks: Hook[] = [{ id: 7, url: URL, events: EVENTS, status: 'active' }];
+		const test = hook(shipper(hooks), { url: TEST_URL });
+		await expect(test.methods.checkExists.call(test.ctx)).resolves.toBe(false);
+		await expect(test.methods.create.call(test.ctx)).resolves.toBe(true);
+		await expect(test.methods.delete.call(test.ctx)).resolves.toBe(true);
+		expect(hooks).toEqual([{ id: 7, url: URL, events: EVENTS, status: 'active' }]);
+		expect(staticData).toEqual({ webhooks: { [URL]: entry(7) } });
 	});
 
 	it('does not exist without a remembered webhook', async () => {
@@ -87,20 +144,21 @@ describe('ShipperTrigger webhook setup', () => {
 	});
 
 	it('removes the webhook, also when Shipper already removed it', async () => {
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
-		const { ctx, http, methods } = hook(async () => ({ success: true }));
+		staticData = { webhooks: { [URL]: entry(7) } };
+		const hooks: Hook[] = [{ id: 7, url: URL, events: EVENTS, status: 'active' }];
+		const { ctx, methods } = hook(shipper(hooks));
 		await expect(methods.delete.call(ctx)).resolves.toBe(true);
-		expect(http.mock.calls[0][1]).toMatchObject({ method: 'DELETE', url: `${B}/webhooks/7` });
-		expect(staticData).toEqual({});
+		expect(hooks).toEqual([]);
+		expect(staticData).toEqual({ webhooks: {} });
 
-		staticData = { webhookId: 8, webhookSecret: SECRET };
-		const gone = hook(httpError(404, { message: 'Not found' }));
+		staticData = { webhooks: { [URL]: entry(8) } };
+		const gone = hook(shipper([]));
 		await expect(gone.methods.delete.call(gone.ctx)).resolves.toBe(true);
-		expect(staticData).toEqual({});
+		expect(staticData).toEqual({ webhooks: {} });
 	});
 
 	it('reports a failed removal', async () => {
-		staticData = { webhookId: 7, webhookSecret: SECRET };
+		staticData = { webhooks: { [URL]: entry(7) } };
 		const { ctx, methods } = hook(httpError(500, { message: 'Server Error' }));
 		await expect(methods.delete.call(ctx)).resolves.toBe(false);
 	});
@@ -109,7 +167,7 @@ describe('ShipperTrigger webhook setup', () => {
 describe('ShipperTrigger webhook calls', () => {
 	let res: { status: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
 	beforeEach(() => {
-		staticData = { webhookId: 7, webhookSecret: SECRET, webhookEvents: EVENTS };
+		staticData = { webhooks: { [URL]: entry(7) } };
 		res = { status: vi.fn(), end: vi.fn() };
 		res.status.mockReturnValue(res);
 	});
@@ -171,6 +229,13 @@ describe('ShipperTrigger webhook calls', () => {
 		expectAnswered(await call(raw, { signature: null }).result, 401);
 		expectAnswered(await call(raw, { signature: sign(raw, 'd'.repeat(64)) }).result, 401);
 		expectAnswered(await call(raw, { signature: sign(`${raw} `) }).result, 401);
+	});
+
+	it('accepts the secret of the test webhook too', async () => {
+		staticData = { webhooks: { [URL]: entry(7), [TEST_URL]: { id: 8, secret: 'e'.repeat(64), events: EVENTS } } };
+		const raw = JSON.stringify(orderEvent);
+		const data = await call(raw, { signature: sign(raw, 'e'.repeat(64)) }).result;
+		expect(data.workflowData?.[0][0].json).toMatchObject({ order_id: 555 });
 	});
 
 	it('rejects every call when no secret is remembered', async () => {

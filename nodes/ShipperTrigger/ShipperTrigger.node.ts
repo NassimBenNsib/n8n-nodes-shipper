@@ -21,6 +21,33 @@ function asObject(value: unknown): IDataObject {
 	return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as IDataObject) : {};
 }
 
+interface StoredWebhook {
+	id: unknown;
+	secret: string;
+	events: string[];
+}
+
+/** The webhooks this node registered, by n8n webhook URL (test and production apart). */
+function rememberedWebhooks(data: IDataObject): Record<string, StoredWebhook> {
+	if (typeof data.webhooks !== 'object' || data.webhooks === null || Array.isArray(data.webhooks)) data.webhooks = {};
+	return data.webhooks as unknown as Record<string, StoredWebhook>;
+}
+
+async function listWebhooks(this: IHookFunctions): Promise<IDataObject[]> {
+	const list = await shipperRequest.call(this, 'GET', '/webhooks');
+	return Array.isArray(list) ? (list as IDataObject[]) : [];
+}
+
+/** Best effort: a webhook left behind is only a used slot, never a reason to fail activation. */
+async function removeWebhook(this: IHookFunctions, id: unknown): Promise<void> {
+	try {
+		await shipperRequest.call(this, 'DELETE', `/webhooks/${String(id)}`);
+	} catch (error) {
+		if (errorStatus(error) === 404) return;
+		this.logger.warn(`Shipper: could not remove webhook ${String(id)}: ${(error as Error).message}`);
+	}
+}
+
 export class ShipperTrigger implements INodeType {
 	description: INodeTypeDescription = {
 		displayName: 'Shipper Trigger',
@@ -86,32 +113,24 @@ export class ShipperTrigger implements INodeType {
 	webhookMethods = {
 		default: {
 			async checkExists(this: IHookFunctions): Promise<boolean> {
-				const data = this.getWorkflowStaticData('node');
-				if (data.webhookId === undefined || !data.webhookSecret) return false;
+				const url = this.getNodeWebhookUrl('default') ?? '';
+				const hooks = rememberedWebhooks(this.getWorkflowStaticData('node'));
+				const stored = hooks[url];
+				if (!stored || !stored.secret) return false;
 				const events = this.getNodeParameter('events', []) as string[];
-				const list = await shipperRequest.call(this, 'GET', '/webhooks');
-				const found = (Array.isArray(list) ? (list as IDataObject[]) : []).find((hook) => hook.id === data.webhookId);
+				const found = (await listWebhooks.call(this)).find((hook) => hook.id === stored.id);
 				if (
 					found &&
 					found.status === 'active' &&
-					found.url === this.getNodeWebhookUrl('default') &&
+					found.url === url &&
 					sameEvents(found.events, events) &&
-					sameEvents(data.webhookEvents, events)
+					sameEvents(stored.events, events)
 				) {
 					return true;
 				}
 				// Disabled by Shipper (3 failed deliveries), or set up differently: start over.
-				if (found) {
-					try {
-						await shipperRequest.call(this, 'DELETE', `/webhooks/${String(found.id)}`);
-					} catch (error) {
-						// A leftover webhook is harmless: without its secret, its calls get 401.
-						this.logger.warn(`Shipper: could not remove old webhook ${String(found.id)}: ${(error as Error).message}`);
-					}
-				}
-				delete data.webhookId;
-				delete data.webhookSecret;
-				delete data.webhookEvents;
+				if (found && found.url === url) await removeWebhook.call(this, found.id);
+				delete hooks[url];
 				return false;
 			},
 
@@ -122,29 +141,34 @@ export class ShipperTrigger implements INodeType {
 						description: `n8n's webhook URL is ${url}. Set WEBHOOK_URL to your public HTTPS address, or use a tunnel while testing.`,
 					});
 				}
+				// Webhooks of this URL whose secret is lost only take one of the 5 slots of the key.
+				for (const hook of await listWebhooks.call(this)) {
+					if (hook.url === url) await removeWebhook.call(this, hook.id);
+				}
 				const events = this.getNodeParameter('events', []) as string[];
 				const secret = randomBytes(32).toString('hex');
 				const response = asObject(await shipperRequest.call(this, 'POST', '/webhooks', { url, events, secret }));
-				if (response.id === undefined) return false;
-				const data = this.getWorkflowStaticData('node');
-				data.webhookId = response.id;
-				data.webhookSecret = secret;
-				data.webhookEvents = events;
+				if (response.id === undefined || response.id === null) {
+					throw new NodeOperationError(this.getNode(), 'Shipper did not return a webhook ID', {
+						description: `Shipper answered: ${JSON.stringify(response).slice(0, 500)}`,
+					});
+				}
+				rememberedWebhooks(this.getWorkflowStaticData('node'))[url] = { id: response.id, secret, events };
 				return true;
 			},
 
 			async delete(this: IHookFunctions): Promise<boolean> {
-				const data = this.getWorkflowStaticData('node');
-				if (data.webhookId !== undefined) {
+				const url = this.getNodeWebhookUrl('default') ?? '';
+				const hooks = rememberedWebhooks(this.getWorkflowStaticData('node'));
+				const stored = hooks[url];
+				if (stored) {
 					try {
-						await shipperRequest.call(this, 'DELETE', `/webhooks/${String(data.webhookId)}`);
+						await shipperRequest.call(this, 'DELETE', `/webhooks/${String(stored.id)}`);
 					} catch (error) {
 						if (errorStatus(error) !== 404) return false;
 					}
 				}
-				delete data.webhookId;
-				delete data.webhookSecret;
-				delete data.webhookEvents;
+				delete hooks[url];
 				return true;
 			},
 		},
@@ -159,9 +183,11 @@ export class ShipperTrigger implements INodeType {
 		};
 
 		// The signature covers the exact bytes Shipper sent.
-		const secret = String(this.getWorkflowStaticData('node').webhookSecret ?? '');
+		// Test and production webhooks each have their own secret.
+		const secrets = Object.values(rememberedWebhooks(this.getWorkflowStaticData('node'))).map((hook) => String(hook.secret ?? ''));
 		const raw = req.rawBody;
-		if (!raw || !signatureIsValid(raw, req.headers?.['x-shipper-signature'], secret)) return answer(401);
+		const signature = req.headers?.['x-shipper-signature'];
+		if (!raw || !secrets.some((secret) => signatureIsValid(raw, signature, secret))) return answer(401);
 
 		let body: IDataObject;
 		try {

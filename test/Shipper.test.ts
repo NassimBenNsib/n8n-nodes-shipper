@@ -1,5 +1,8 @@
-import { NodeApiError, NodeOperationError, type IExecuteFunctions, type JsonObject } from 'n8n-workflow';
+import { NodeApiError, NodeOperationError, sleep, type IExecuteFunctions, type JsonObject } from 'n8n-workflow';
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('n8n-workflow', async (original) => ({ ...(await original<typeof import('n8n-workflow')>()), sleep: vi.fn(async () => {}) }));
+
 import { Shipper } from '../nodes/Shipper/Shipper.node';
 
 const node = { name: 'Shipper', type: 'n8n-nodes-shipper.shipper', typeVersion: 1, position: [0, 0] as [number, number], parameters: {} };
@@ -166,11 +169,38 @@ describe('Shipper node: products, geography and reports', () => {
 
 	it('pages through product performance using the total', async () => {
 		const { http, result } = run(
-			{ resource: 'report', operation: 'productPerformance', returnAll: true, reportFilters: { sortBy: 'delivered_orders' } },
+			{ resource: 'report', operation: 'productPerformance', returnAll: true, sortBy: 'delivered_orders' },
 			async (_name, options) => ({ products: [{ page: (options as { qs: { page: number } }).qs.page }], total: 51 }),
 		);
 		expect(await jsonOf(result)).toEqual([{ page: 1 }, { page: 2 }]);
 		expect(http.mock.calls[0][1]).toMatchObject({ url: `${B}/dashboard/product-performance`, qs: { sort_by: 'delivered_orders', per_page: 50 } });
+	});
+
+	it('only sends Sort By for product performance', async () => {
+		const { http, result } = run({ resource: 'report', operation: 'overview', sortBy: 'delivered_orders' }, async () => ({}));
+		await result;
+		expect((http.mock.calls[0][1] as { qs: object }).qs).not.toHaveProperty('sort_by');
+	});
+
+	it('waits and retries a page when Shipper rate-limits, keeping the pages already read', async () => {
+		vi.mocked(sleep).mockClear();
+		let calls = 0;
+		const { http, result } = run({ resource: 'order', operation: 'getMany', returnAll: true }, async (_name, options) => {
+			calls++;
+			if (calls === 2) return await httpError(429, { message: 'Too Many Attempts.' })();
+			const page = (options as { qs: { page: number } }).qs.page;
+			return { data: [{ id: page }], pagination: { last_page: 2 } };
+		});
+		expect(await jsonOf(result)).toEqual([{ id: 1 }, { id: 2 }]);
+		expect(http.mock.calls.map((c) => (c[1] as { qs: { page: number } }).qs.page)).toEqual([1, 2, 2]);
+		expect(sleep).toHaveBeenCalledTimes(1);
+	});
+
+	it('gives up after a few rate-limited retries', async () => {
+		vi.mocked(sleep).mockClear();
+		const { result } = run({ resource: 'order', operation: 'getMany', returnAll: true }, httpError(429, { message: 'Too Many Attempts.' }));
+		await expect(result).rejects.toThrow(/Too Many Attempts/);
+		expect(sleep).toHaveBeenCalledTimes(3);
 	});
 
 	it('keeps the error details with continue on fail', async () => {

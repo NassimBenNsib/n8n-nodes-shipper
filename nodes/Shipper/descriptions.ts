@@ -1,8 +1,14 @@
 import type { INodeProperties } from 'n8n-workflow';
 
-const show = (resource: string, operation: string[]) => ({ show: { resource: [resource], operation } });
+const show = (resource: string, operation: string[]) => ({
+	show: { resource: [resource], operation },
+});
 
-function returnAllAndLimit(resource: string, operation: string, maxValue: number): INodeProperties[] {
+function returnAllAndLimit(
+	resource: string,
+	operation: string,
+	maxValue: number,
+): INodeProperties[] {
 	return [
 		{
 			displayName: 'Return All',
@@ -16,7 +22,9 @@ function returnAllAndLimit(resource: string, operation: string, maxValue: number
 			displayName: 'Limit',
 			name: 'limit',
 			type: 'number',
-			displayOptions: { show: { resource: [resource], operation: [operation], returnAll: [false] } },
+			displayOptions: {
+				show: { resource: [resource], operation: [operation], returnAll: [false] },
+			},
 			typeOptions: { minValue: 1, maxValue },
 			default: 50,
 			description: 'Max number of results to return',
@@ -63,10 +71,30 @@ export const orderProperties: INodeProperties[] = [
 		noDataExpression: true,
 		displayOptions: { show: { resource: ['order'] } },
 		options: [
-			{ name: 'Cancel', value: 'cancel', action: 'Cancel an order', description: 'Cancel an order that is not shipped yet' },
-			{ name: 'Create', value: 'create', action: 'Create an order', description: 'Create an order to be delivered' },
-			{ name: 'Get', value: 'get', action: 'Get an order', description: 'Get an order with its shipments and tracking' },
-			{ name: 'Get Many', value: 'getMany', action: 'Get many orders', description: 'List orders, with filters' },
+			{
+				name: 'Cancel',
+				value: 'cancel',
+				action: 'Cancel an order',
+				description: 'Cancel an order that is not shipped yet',
+			},
+			{
+				name: 'Create',
+				value: 'create',
+				action: 'Create an order',
+				description: 'Create an order to be delivered',
+			},
+			{
+				name: 'Get',
+				value: 'get',
+				action: 'Get an order',
+				description: 'Get an order with its shipments and tracking',
+			},
+			{
+				name: 'Get Many',
+				value: 'getMany',
+				action: 'Get many orders',
+				description: 'List orders, with filters',
+			},
 		],
 		default: 'create',
 	},
@@ -137,9 +165,16 @@ export const orderProperties: INodeProperties[] = [
 						type: 'string',
 						default: '',
 						placeholder: '2e97b37a-3118-4905-842c-19706bcf1455',
-						description: 'Product UUID from Product → Get Many, or the variant UUID for a product with variants',
+						description:
+							'Product UUID from Product → Get Many, or the variant UUID for a product with variants',
 					},
-					{ displayName: 'Quantity', name: 'quantity', type: 'number', typeOptions: { minValue: 1 }, default: 1 },
+					{
+						displayName: 'Quantity',
+						name: 'quantity',
+						type: 'number',
+						typeOptions: { minValue: 1 },
+						default: 1,
+					},
 					{
 						displayName: 'Total Price',
 						name: 'totalPrice',
@@ -259,8 +294,18 @@ export const productProperties: INodeProperties[] = [
 		noDataExpression: true,
 		displayOptions: { show: { resource: ['product'] } },
 		options: [
-			{ name: 'Get', value: 'get', action: 'Get a product', description: 'Get a product with its variants and stock' },
-			{ name: 'Get Many', value: 'getMany', action: 'Get many products', description: 'List your product catalogue' },
+			{
+				name: 'Get',
+				value: 'get',
+				action: 'Get a product',
+				description: 'Get a product with its variants and stock',
+			},
+			{
+				name: 'Get Many',
+				value: 'getMany',
+				action: 'Get many products',
+				description: 'List your product catalogue',
+			},
 		],
 		default: 'getMany',
 	},
@@ -309,7 +354,12 @@ export const geographyProperties: INodeProperties[] = [
 		noDataExpression: true,
 		displayOptions: { show: { resource: ['geography'] } },
 		options: [
-			{ name: 'List Countries', value: 'listCountries', action: 'List countries', description: 'Countries and their address levels' },
+			{
+				name: 'List Countries',
+				value: 'listCountries',
+				action: 'List countries',
+				description: 'Countries and their address levels',
+			},
 			{
 				name: 'List Divisions',
 				value: 'listDivisions',
@@ -336,7 +386,14 @@ export const geographyProperties: INodeProperties[] = [
 		displayOptions: show('geography', ['listDivisions']),
 		default: {},
 		options: [
-			{ displayName: 'Level', name: 'level', type: 'number', typeOptions: { minValue: 1 }, default: 1, description: '1 for governorates, 2 for delegations' },
+			{
+				displayName: 'Level',
+				name: 'level',
+				type: 'number',
+				typeOptions: { minValue: 1 },
+				default: 1,
+				description: '1 for governorates, 2 for delegations',
+			},
 			{
 				displayName: 'Parent ID',
 				name: 'parentId',
@@ -361,7 +418,8 @@ export const reportProperties: INodeProperties[] = [
 				name: 'Get Confirmation Stats',
 				value: 'confirmationStats',
 				action: 'Get confirmation stats',
-				description: 'Lead and delivery figures for orders confirmed by a Shipper confirmation service',
+				description:
+					'Lead and delivery figures for orders confirmed by a Shipper confirmation service',
 			},
 			{
 				name: 'Get Delivery Stats',
@@ -392,6 +450,28 @@ export const reportProperties: INodeProperties[] = [
 	},
 	...returnAllAndLimit('report', 'productPerformance', 1000),
 	{
+		displayName: 'Sort By',
+		name: 'sortBy',
+		type: 'options',
+		options: [
+			{ name: 'Absolute Confirmation Rate', value: 'absolute_confirmation_rate' },
+			{ name: 'Confirmed Return Orders', value: 'confirmed_return_orders' },
+			{ name: 'Conversion Rate', value: 'conversion_rate' },
+			{ name: 'Delivered Orders', value: 'delivered_orders' },
+			{ name: 'Failed Orders', value: 'failed_orders' },
+			{ name: 'In Transit Orders', value: 'in_transit_orders' },
+			{ name: 'Leads Confirmed', value: 'leads_confirmed' },
+			{ name: 'Leads Total', value: 'leads_total' },
+			{ name: 'Overall Confirmation Rate', value: 'overall_confirmation_rate' },
+			{ name: 'Returning Orders', value: 'returning_orders' },
+			{ name: 'Shipped Orders', value: 'shipped_orders' },
+		],
+		default: 'shipped_orders',
+		required: true,
+		displayOptions: { show: { resource: ['report'], operation: ['productPerformance'] } },
+		description: 'Which figure to sort the products by',
+	},
+	{
 		displayName: 'Filters',
 		name: 'reportFilters',
 		type: 'collection',
@@ -407,26 +487,6 @@ export const reportProperties: INodeProperties[] = [
 				typeOptions: { minValue: 1 },
 				default: 1,
 				description: 'Only the figures of this product (its numeric retailer product ID)',
-			},
-			{
-				displayName: 'Sort By',
-				name: 'sortBy',
-				type: 'options',
-				options: [
-					{ name: 'Absolute Confirmation Rate', value: 'absolute_confirmation_rate' },
-					{ name: 'Confirmed Return Orders', value: 'confirmed_return_orders' },
-					{ name: 'Conversion Rate', value: 'conversion_rate' },
-					{ name: 'Delivered Orders', value: 'delivered_orders' },
-					{ name: 'Failed Orders', value: 'failed_orders' },
-					{ name: 'In Transit Orders', value: 'in_transit_orders' },
-					{ name: 'Leads Confirmed', value: 'leads_confirmed' },
-					{ name: 'Leads Total', value: 'leads_total' },
-					{ name: 'Overall Confirmation Rate', value: 'overall_confirmation_rate' },
-					{ name: 'Returning Orders', value: 'returning_orders' },
-					{ name: 'Shipped Orders', value: 'shipped_orders' },
-				],
-				default: 'shipped_orders',
-				description: 'Product Performance only',
 			},
 		],
 	},

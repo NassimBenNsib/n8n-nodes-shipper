@@ -114,7 +114,7 @@ export class Shipper implements INodeType {
 						if (filters.status) query.status = String(filters.status).trim();
 						if (filters.search) query.search = String(filters.search).trim();
 						const start = dateParam(filters.startDate);
-						const end = dateParam(filters.endDate);
+						const end = dateParam(filters.endDate, true);
 						if (start) query.start_date = start;
 						if (end) query.end_date = end;
 						return query;
@@ -151,10 +151,10 @@ export class Shipper implements INodeType {
 					const response = asObject(await shipperRequest.call(this, 'GET', `/countries/${code}/divisions`, undefined, qs));
 					output = asList(response.divisions).map((division) => ({ country: response.country ?? code, ...division }));
 				} else if (resource === 'report' && REPORT_PATHS[operation]) {
-					const filters = this.getNodeParameter('reportFilters', i, {}) as ReportFilters & { sortBy?: string };
+					const filters = this.getNodeParameter('reportFilters', i, {}) as ReportFilters;
 					const qs = local(() => reportQuery(filters));
 					if (operation === 'productPerformance') {
-						if (filters.sortBy) qs.sort_by = filters.sortBy;
+						qs.sort_by = this.getNodeParameter('sortBy', i, 'shipped_orders') as string;
 						output = await shipperRequestPages.call(this, REPORT_PATHS[operation], qs, {
 							...many(),
 							perPage: 50,

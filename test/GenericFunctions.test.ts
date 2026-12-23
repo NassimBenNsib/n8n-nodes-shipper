@@ -123,6 +123,15 @@ describe('dateParam', () => {
 	it('rejects text that is not a date', () => {
 		expect(() => dateParam('yesterday')).toThrow(/date/);
 	});
+
+	it('makes a midnight end date from the date picker cover the whole day', () => {
+		expect(dateParam('2026-12-01T00:00:00', true)).toBe('2026-12-01');
+		expect(dateParam('2026-12-01 00:00', true)).toBe('2026-12-01');
+		expect(dateParam('2026-12-01T00:00:00.000', true)).toBe('2026-12-01');
+		expect(dateParam('2026-12-01T00:00:00', false)).toBe('2026-12-01T00:00:00');
+		expect(dateParam('2026-12-01T00:00:00+01:00', true)).toBe('2026-12-01T00:00:00+01:00');
+		expect(dateParam('2026-12-01T18:00:00', true)).toBe('2026-12-01T18:00:00');
+	});
 });
 
 describe('reportQuery', () => {
@@ -133,6 +142,10 @@ describe('reportQuery', () => {
 			retailer_product_id: 550,
 		});
 		expect(reportQuery({})).toEqual({});
+		expect(reportQuery({ startDate: '2026-04-01T00:00:00', endDate: '2026-04-30T00:00:00' })).toEqual({
+			start_date: '2026-04-01T00:00:00',
+			end_date: '2026-04-30',
+		});
 	});
 });
 
@@ -193,5 +206,18 @@ describe('countryCode', () => {
 		expect(() => countryCode('TUN')).toThrow(/two letters/);
 		expect(() => countryCode('../x')).toThrow(/two letters/);
 		expect(() => countryCode(undefined)).toThrow(/two letters/);
+	});
+});
+
+describe('order flags', () => {
+	it('reads "true" and "false" from expressions', () => {
+		const body = buildOrderBody(order({ options: { isCod: 'false', autoFulfill: ' TRUE ', withConfirmation: '' } }));
+		expect(body.is_cod).toBe(false);
+		expect(body.auto_fulfill).toBe(true);
+		expect(body).not.toHaveProperty('with_confirmation');
+	});
+
+	it('rejects anything else', () => {
+		expect(() => buildOrderBody(order({ options: { isCod: 'no' } }))).toThrow(/cash on delivery/i);
 	});
 });
